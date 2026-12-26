@@ -19,282 +19,170 @@
 // 
 //////////////////////////////////////////////////////////////////////////////////
 
+module spi_fsm(
+    input wire clk,
+    input wire rst,
 
-module spi_fsm_tb;
+    input wire cs_sync,
+    input wire mosi_sync,
 
-reg clk;
-reg rst;
+    input wire sclk_rise,
+    input wire sclk_fall,
 
-reg cs_sync;
-reg mosi_sync;
+    input wire cpol,
+    input wire cpha,
 
-reg sclk_rise;
-reg sclk_fall;
+    input wire [7:0] tx_data,
 
-reg cpol;
-reg cpha;
+    output reg [7:0] rx_data,
+    output reg rx_valid,
 
-reg [7:0] tx_data;
-
-wire [7:0] rx_data;
-wire rx_valid;
-
-wire miso;
-wire miso_oe;
-
-integer errors;
-
-
-// DUT
-spi_fsm uut (
-    .clk(clk),
-    .rst(rst),
-    .cs_sync(cs_sync),
-    .mosi_sync(mosi_sync),
-    .sclk_rise(sclk_rise),
-    .sclk_fall(sclk_fall),
-    .cpol(cpol),
-    .cpha(cpha),
-    .tx_data(tx_data),
-    .rx_data(rx_data),
-    .rx_valid(rx_valid),
-    .miso(miso),
-    .miso_oe(miso_oe)
+    output wire miso,
+    output reg miso_oe
 );
 
+localparam IDLE  = 2'b00,
+           LOAD  = 2'b01,
+           SHIFT = 2'b10,
+           DONE  = 2'b11;
 
-// 50 MHz clock
-always #10 clk = ~clk;
+reg [1:0] state;
 
+reg [7:0] rx_shift;
+reg [7:0] tx_shift;
 
-// Rising edge
-task rising_edge;
-begin
-    @(negedge clk);
-    sclk_rise = 1'b1;
+reg [2:0] bit_cnt;
+reg first_shift;
 
-    @(negedge clk);
-    sclk_rise = 1'b0;
-end
-endtask
+wire leading_edge;
+wire trailing_edge;
 
+wire sample_edge;
+wire shift_edge;
 
-// Falling edge
-task falling_edge;
-begin
-    @(negedge clk);
-    sclk_fall = 1'b1;
+assign leading_edge  = (cpol == 1'b0) ? sclk_rise : sclk_fall;
+assign trailing_edge = (cpol == 1'b0) ? sclk_fall : sclk_rise;
 
-    @(negedge clk);
-    sclk_fall = 1'b0;
-end
-endtask
+assign sample_edge = (cpha == 1'b0) ? leading_edge : trailing_edge;
+assign shift_edge  = (cpha == 1'b0) ? trailing_edge : leading_edge;
 
+assign miso = tx_shift[7];
 
-// Leading edge
-task leading_edge;
-begin
-    if (cpol == 1'b0)
-        rising_edge;
-    else
-        falling_edge;
-end
-endtask
+always @(posedge clk) begin
 
+    if (!rst) begin
+        state       <= IDLE;
+        rx_shift    <= 8'b0;
+        tx_shift    <= 8'b0;
+        rx_data     <= 8'b0;
+        rx_valid    <= 1'b0;
+        bit_cnt     <= 3'b0;
+        first_shift <= 1'b0;
+        miso_oe     <= 1'b0;
+    end
 
-// Trailing edge
-task trailing_edge;
-begin
-    if (cpol == 1'b0)
-        falling_edge;
-    else
-        rising_edge;
-end
-endtask
-
-
-// Check received byte
-task check_rx;
-    input [7:0] expected;
-begin
-    // Wait for the FSM to process the edge
-    @(posedge clk);
-    #1;
-
-    if (rx_valid && rx_data == expected)
-        $display("RX PASSED: Received = %h", rx_data);
     else begin
-        $display("RX FAILED: Expected = %h, Received = %h, rx_valid = %b",
-                 expected, rx_data, rx_valid);
-        errors = errors + 1;
+
+        rx_valid <= 1'b0;
+
+        case (state)
+
+            IDLE: begin
+                miso_oe <= 1'b0;
+
+                if (!cs_sync)
+                    state <= LOAD;
+            end
+
+            LOAD: begin
+                if (cs_sync) begin
+                    state <= IDLE;
+                    miso_oe <= 1'b0;
+                end
+                else begin
+                    rx_shift <= 8'b0;
+                    tx_shift <= tx_data;
+                    bit_cnt <= 3'b0;
+                    first_shift <= 1'b1;
+                    miso_oe <= 1'b1;
+                    state <= SHIFT;
+                end
+            end
+
+            SHIFT: begin
+
+                if (cs_sync) begin
+                    state <= IDLE;
+                    rx_shift <= 8'b0;
+                    tx_shift <= 8'b0;
+                    bit_cnt <= 3'b0;
+                    first_shift <= 1'b0;
+                    miso_oe <= 1'b0;
+                end
+
+                else begin
+
+                    // Receive MOSI
+                    if (sample_edge) begin
+
+                        rx_shift <= {rx_shift[6:0], mosi_sync};
+
+                        if (bit_cnt == 3'd7) begin
+                            rx_data <= {rx_shift[6:0], mosi_sync};
+                            rx_valid <= 1'b1;
+                            state <= DONE;
+                        end
+                        else begin
+                            bit_cnt <= bit_cnt + 1'b1;
+                        end
+
+                    end
+
+                    // Transmit MISO
+                    if (shift_edge) begin
+
+                        if (cpha && first_shift)
+                            first_shift <= 1'b0;
+                        else
+                            tx_shift <= {tx_shift[6:0], 1'b0};
+
+                    end
+
+                end
+            end
+
+            DONE: begin
+
+                if (cs_sync) begin
+                    state <= IDLE;
+                    rx_shift <= 8'b0;
+                    tx_shift <= 8'b0;
+                    bit_cnt <= 3'b0;
+                    first_shift <= 1'b0;
+                    miso_oe <= 1'b0;
+                end
+
+                else begin
+
+                    if (shift_edge) begin
+                        tx_shift <= tx_data;
+                        rx_shift <= 8'b0;
+                        bit_cnt <= 3'b0;
+                        first_shift <= 1'b0;
+                        state <= SHIFT;
+                    end
+
+                end
+            end
+
+            default: begin
+                state <= IDLE;
+            end
+
+        endcase
     end
-end
-endtask
-
-
-// Send one byte
-task send_byte;
-    input [7:0] data;
-    input [7:0] expected;
-
-    integer i;
-
-begin
-    for (i = 7; i >= 0; i = i - 1) begin
-
-        mosi_sync = data[i];
-
-        leading_edge;
-
-        // CPHA 0 samples on leading edge
-        if (i == 0 && cpha == 1'b0)
-            check_rx(expected);
-
-        trailing_edge;
-
-        // CPHA 1 samples on trailing edge
-        if (i == 0 && cpha == 1'b1)
-            check_rx(expected);
-
-    end
-end
-endtask
-
-
-// Test one SPI mode
-task test_mode;
-    input [1:0] mode;
-    input [7:0] data1;
-    input [7:0] expected1;
-    input [7:0] data2;
-    input [7:0] expected2;
-
-begin
-    cpol = mode[1];
-    cpha = mode[0];
-
-    tx_data = 8'hA5;
-
-    cs_sync = 1'b1;
-    repeat (3) @(negedge clk);
-
-    cs_sync = 1'b0;
-    repeat (3) @(negedge clk);
-
-    $display("--------------------------------");
-    $display("Testing SPI Mode %0d", mode);
-
-    // First byte
-    send_byte(data1, expected1);
-
-    // Next transmit byte
-    tx_data = 8'h3C;
-
-    // Second byte without releasing CS
-    send_byte(data2, expected2);
-
-    cs_sync = 1'b1;
-    repeat (3) @(negedge clk);
-
-    if (!miso_oe)
-        $display("MISO OUTPUT DISABLE PASSED");
-    else begin
-        $display("MISO OUTPUT DISABLE FAILED");
-        errors = errors + 1;
-    end
-
-end
-endtask
-
-
-initial begin
-
-    clk = 0;
-    rst = 0;
-
-    cs_sync = 1;
-    mosi_sync = 0;
-
-    sclk_rise = 0;
-    sclk_fall = 0;
-
-    cpol = 0;
-    cpha = 0;
-
-    tx_data = 0;
-
-    errors = 0;
-
-
-    // Reset test
-    repeat (3) @(negedge clk);
-    rst = 1;
-
-    repeat (2) @(negedge clk);
-
-    if (rx_data == 0 && !miso_oe)
-        $display("RESET TEST PASSED");
-    else begin
-        $display("RESET TEST FAILED");
-        errors = errors + 1;
-    end
-
-
-    // SPI Mode 0
-    test_mode(2'b00, 8'h53, 8'h53, 8'hA6, 8'hA6);
-
-    // SPI Mode 1
-    test_mode(2'b01, 8'h35, 8'h35, 8'hC9, 8'hC9);
-
-    // SPI Mode 2
-    test_mode(2'b10, 8'h96, 8'h96, 8'h5A, 8'h5A);
-
-    // SPI Mode 3
-    test_mode(2'b11, 8'h69, 8'h69, 8'hB4, 8'hB4);
-
-
-    // CS interruption test
-    $display("--------------------------------");
-    $display("Testing CS during transfer");
-
-    cpol = 0;
-    cpha = 0;
-
-    cs_sync = 0;
-    repeat (3) @(negedge clk);
-
-    mosi_sync = 1;
-    leading_edge;
-
-    mosi_sync = 0;
-    trailing_edge;
-
-    mosi_sync = 1;
-    leading_edge;
-
-    // End transfer before 8 bits
-    cs_sync = 1;
-    repeat (3) @(negedge clk);
-
-    if (!miso_oe)
-        $display("CS DISABLE TEST PASSED");
-    else begin
-        $display("CS DISABLE TEST FAILED");
-        errors = errors + 1;
-    end
-
-
-    // Final result
-    $display("--------------------------------");
-
-    if (errors == 0)
-        $display("ALL TESTS PASSED");
-    else
-        $display("TESTS FAILED: %0d errors", errors);
-
-    $finish;
-
 end
 
 endmodule
+
 
