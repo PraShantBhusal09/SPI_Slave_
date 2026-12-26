@@ -79,13 +79,7 @@ module spi_top_tb;
             cpol = current_mode[1];
             cpha = current_mode[0];
 
-            spi_mode = current_mode;
-            tx_data = slave_tx;
-
             master_rx = 8'h00;
-
-            // Ensure SPI clock is at idle level
-            sclk = cpol;
 
             for (i = 7; i >= 0; i = i - 1) begin
 
@@ -137,7 +131,7 @@ module spi_top_tb;
 
             received_data = rx_data;
 
-      
+
             $display("SPI MODE       : %0d", current_mode);
             $display("MASTER TX      : %h", master_tx);
             $display("SLAVE TX       : %h", slave_tx);
@@ -150,7 +144,11 @@ module spi_top_tb;
             else
                 $display("RX TEST        : FAILED");
 
-            
+            if (master_rx === slave_tx)
+                $display("TX TEST        : PASSED");
+            else
+                $display("TX TEST        : FAILED");
+
 
         end
     endtask
@@ -179,12 +177,36 @@ module spi_top_tb;
 
         repeat (10) @(posedge clk);
 
-       
+
         $display("       SPI TOP MODULE TEST");
-        
+
 
         // Test all four SPI modes
         for (mode = 0; mode < 4; mode = mode + 1) begin
+
+            // Set mode, idle clock, and TX data before selecting slave
+            case (mode)
+                0: begin
+                    spi_mode = 2'b00;
+                    tx_data = 8'h3C;
+                end
+                1: begin
+                    spi_mode = 2'b01;
+                    tx_data = 8'hC9;
+                end
+                2: begin
+                    spi_mode = 2'b10;
+                    tx_data = 8'h5A;
+                end
+                3: begin
+                    spi_mode = 2'b11;
+                    tx_data = 8'h69;
+                end
+            endcase
+
+            sclk = spi_mode[1];
+
+            repeat (10) @(posedge clk);
 
             // Select slave
             cs = 0;
@@ -215,13 +237,12 @@ module spi_top_tb;
 
         end
 
-       
+
         $display("       TESTING COMPLETED");
-        
+
 
         $finish;
 
     end
 
 endmodule
-
