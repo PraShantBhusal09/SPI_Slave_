@@ -290,7 +290,6 @@ The following table shows the results obtained from the top-level testbench.
 
 Both the slave (`SLAVE RX`) and master (`MASTER RX`) received the expected bytes in all four SPI modes, and the MISO disable check passed in every mode.
 
-**Note:** In an earlier simulation run, `MASTER RX` printed `00`, `3C`, `92` and `5A` because `spi_top_tb.v` updated `tx_data`, `spi_mode` and the idle `sclk` level after `cs` was already pulled low, and did not check `MASTER RX`. Moving those assignments before `cs = 0` and adding the `TX TEST` check fixed the issue without changing the RTL modules.
 
 ### Simulation Waveform
 
@@ -349,8 +348,6 @@ MISO DISABLE   : PASSED
 
 TESTING COMPLETED
 ```
-
-The simulation completed at 36,250 ns.
 
 ## Running the Simulation in Vivado
 
